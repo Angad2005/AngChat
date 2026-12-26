@@ -20,8 +20,6 @@ The repo remains in the selected workspace. File contents returned to the agent 
 
 **Three-minute demo outline:** show the selected repository and Nebius/Nemotron model; submit one small coding task; show the model’s file inspection and edits; run `verify_project`; open the receipt and compare it with the Git diff. Keep the demo on a real repository with a repeatable task and visible checks.
 
-Three ready-to-use demo repositories, copy-ready prompts, and a timed video workflow are in [`demo-repos/README.md`](demo-repos/README.md). Each repo starts from a clean Git commit with an intentional failing check, so AngChat can produce a focused diff and verification receipt.
-
 The [hackathon video script and submission checklist](HACKATHON-DEMO-SCRIPT.md) include the narration, screen actions, project description, and a factual summary of the work completed during the submission period.
 
 **Submission items to complete:** publish the repository with this MIT license and setup guide, host a working demo URL, and upload a public YouTube demo of three minutes or less. Include the required track and project description in the submission form. Add honest feedback on Nebius Token Factory and NVIDIA Nemotron after trying the build. If this project predates the submission period, describe which AngChat workflow, verification feature, and Nebius/Nemotron integration were added during that period.
@@ -118,6 +116,8 @@ After `npm install`, the CLI can also be run directly with `node bin/chat.js` (i
 
 Chat and the model library work without an account. The first account created from **Sign in → Create the administrator account** becomes the administrator. Administrators can create additional accounts at `/admin`.
 
+For local LM Studio agent mode, follow the manual step-by-step guide in [`docs/MANUAL_VERIFICATION.md`](docs/MANUAL_VERIFICATION.md). It covers Node and dependency fixes, LM Studio setup on Windows with WSL, the smoke test, the Agent mode UI checks, undo, and the security checks.
+
 ## Model inference
 
 The harness can run a model in several ways:
@@ -201,7 +201,7 @@ Model weights in `models/` are ignored by Git. The library accepts GGUF files, G
 - Provider API keys and Hugging Face tokens are not stored in SQLite. Provider keys can be configured in `.env` to survive a restart.
 - Workspace tools stay inside the project directory and skip secrets, `node_modules`, Git metadata, and model weights. Shell commands are timed out after 20 seconds.
 - The project-path API accepts requests only from loopback clients. The path is canonicalized, symlinks are checked against the selected project boundary, and common credential files are blocked from file tools. Shell execution is intentionally available only in Code mode and remains a powerful local operation.
-- The server defaults to port 3000 and binds to all network interfaces. Use it on a trusted network; place it behind HTTPS and appropriate access controls before exposing it publicly.
+- The server defaults to port 3000 and binds to `127.0.0.1` (loopback). Production and Render deployments bind to `0.0.0.0`; place those behind HTTPS and appropriate access controls.
 
 ## Project layout
 

@@ -23,5 +23,11 @@
   },
   "devDependencies": {
     "wrangler": "^4.155.0"
+  },
+  "allowScripts": {
+    "better-sqlite3@13.0.3": true,
+    "node-llama-cpp": false,
+    "esbuild": false,
+    "workerd": false
   }
 }

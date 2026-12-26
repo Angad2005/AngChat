@@ -20,6 +20,7 @@ node_modules/
 *.sqlite3
 *.sqlite3-*
 /.chat/workspace.local.json
+/.angchat/
 /.chat/brain/MEMORY.md
 /.chat/brain/USER.md
 /.chat/traces/*
@@ -52,5 +53,3 @@ pnpm-debug.log*
 .DS_Store
 Thumbs.db
 Desktop.ini
-
-demo-repos/*

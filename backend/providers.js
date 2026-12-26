@@ -16,9 +16,25 @@ const AUXILIARY_TASKS = ['compression', 'vision', 'skills_hub', 'memory'];
 function normalizeProviderId(provider) {
   if (typeof provider !== 'string') return null;
   const normalized = provider.trim().toLowerCase().replace(/[\s_]+/g, '-');
-  const aliases = { 'nvidia-nim': 'nvidia', nim: 'nvidia', '9-router': '9router' };
+  const aliases = { 'nvidia-nim': 'nvidia', nim: 'nvidia', '9-router': '9router', 'lm-studio': 'local', lmstudio: 'local' };
   const canonical = aliases[normalized] || normalized;
   return PROVIDERS.includes(canonical) ? canonical : null;
+}
+
+function normalizeOpenAiBase(raw) {
+  let base = String(raw || '').trim().replace(/\/+$/, '');
+  if (!base) return base;
+  base = base.replace(/\/chat\/completions$/i, '');
+  try {
+    const url = new URL(base);
+    let pathname = url.pathname.replace(/\/+$/, '');
+    if (/\/api\/v1$/i.test(pathname)) pathname = pathname.replace(/\/api\/v1$/i, '/v1');
+    else if (!/\/v1$/i.test(pathname)) pathname = `${pathname}/v1`;
+    url.pathname = pathname.replace(/\/{2,}/g, '/');
+    return url.toString().replace(/\/$/, '');
+  } catch {
+    return /\/v1$/i.test(base) ? base : `${base}/v1`;
+  }
 }
 
 function configuredApiKey(provider, env = process.env) {
@@ -527,13 +543,13 @@ async function completeTurn({ mode, messages, settings, toolsEnabled, onToken, s
   }
 
   if (settings.provider === 'openai' || settings.provider === 'nebius' || settings.provider === '9router' || settings.provider === 'nvidia' || settings.provider === 'local') {
-    const base = settings.baseUrl || (
+    const base = normalizeOpenAiBase(settings.baseUrl || (
       settings.provider === 'local' ? 'http://127.0.0.1:8080/v1' :
         settings.provider === 'nebius' ? 'https://api.tokenfactory.nebius.com/v1' :
           settings.provider === '9router' ? 'http://localhost:20128/v1' :
           settings.provider === 'nvidia' ? 'https://integrate.api.nvidia.com/v1' :
         'https://api.openai.com/v1'
-    );
+    ));
     const headers = { 'Content-Type': 'application/json' };
     if (settings.apiKey) {
       headers.Authorization = `Bearer ${settings.apiKey}`;
@@ -668,6 +684,7 @@ module.exports = {
   PROVIDERS, 
   AUXILIARY_TASKS,
   normalizeProviderId,
+  normalizeOpenAiBase,
   configuredApiKey,
   environmentSettings,
   restoreSettings,

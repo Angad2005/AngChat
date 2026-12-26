@@ -382,6 +382,22 @@ async function testLocalProviderApiKey() {
       settings: { ...settings, apiKey: '' }
     });
     assert.equal(requests[1].options.headers.Authorization, undefined);
+
+    const baseCases = [
+      ['http://127.0.0.1:1234', 'http://127.0.0.1:1234/v1/chat/completions'],
+      ['http://127.0.0.1:1234/', 'http://127.0.0.1:1234/v1/chat/completions'],
+      ['http://127.0.0.1:1234/api/v1', 'http://127.0.0.1:1234/v1/chat/completions'],
+      ['http://127.0.0.1:1234/v1/', 'http://127.0.0.1:1234/v1/chat/completions']
+    ];
+    for (const [baseUrl, expected] of baseCases) {
+      const before = requests.length;
+      await completeTurn({
+        mode: 'app',
+        messages: [{ role: 'user', content: 'ping' }],
+        settings: { ...settings, baseUrl }
+      });
+      assert.equal(requests[before].url, expected);
+    }
   } finally {
     global.fetch = originalFetch;
   }

@@ -7,27 +7,143 @@ const { EventEmitter } = require('events');
 
 const root = path.resolve(__dirname, '..');
 
+const useColor = Boolean(process.stdout.isTTY) && !process.env.NO_COLOR && process.env.TERM !== 'dumb';
+const style = (code) => (text) => (useColor ? `\x1b[${code}m${text}\x1b[0m` : String(text));
+const rgb = (r, g, b) => (text) => (useColor ? `\x1b[38;2;${r};${g};${b}m${text}\x1b[0m` : String(text));
+const color = {
+  reset: style(0),
+  bold: style(1),
+  dim: style(2),
+  italic: style(3),
+  red: rgb(247, 118, 142),
+  green: rgb(125, 206, 160),
+  yellow: rgb(236, 203, 120),
+  blue: rgb(122, 162, 247),
+  cyan: rgb(125, 207, 255),
+  accent: rgb(217, 119, 87),
+  accent2: rgb(242, 160, 131),
+  violet: rgb(187, 154, 247),
+  white: rgb(230, 232, 240),
+  muted: rgb(130, 136, 150)
+};
+
+const SPINNER_FRAMES = ['·', '✢', '✳', '✶', '✻', '✽', '✻', '✶', '✳', '✢'];
+const stripAnsi = (text) => String(text).replace(/\x1b\[[0-9;]*m/g, '');
+const clamp = (text, max) => (text.length > max ? `…${text.slice(-(max - 1))}` : text);
+
+function gradient(text, from, to) {
+  if (!useColor) return text;
+  const chars = [...text];
+  return chars.map((ch, index) => {
+    const t = chars.length === 1 ? 0 : index / (chars.length - 1);
+    const mix = (a, b) => Math.round(a + (b - a) * t);
+    return `\x1b[38;2;${mix(from[0], to[0])};${mix(from[1], to[1])};${mix(from[2], to[2])}m${ch}`;
+  }).join('') + '\x1b[0m';
+}
+
+function renderMarkdown(text) {
+  const lines = String(text).split('\n');
+  const out = [];
+  let inCode = false;
+  for (const raw of lines) {
+    if (/^```/.test(raw.trim())) {
+      inCode = !inCode;
+      out.push(color.muted(inCode ? '┌─ code' : '└─'));
+      continue;
+    }
+    if (inCode) {
+      out.push(`${color.muted('│')} ${color.cyan(raw)}`);
+      continue;
+    }
+    let line = raw.replace(/`([^`]+)`/g, (_, code) => color.accent2(code));
+    line = line.replace(/\*\*([^*]+)\*\*/g, (_, value) => color.bold(value));
+    if (/^#{1,6}\s/.test(line)) line = color.accent(color.bold(line.replace(/^#{1,6}\s+/, '')));
+    else if (/^\s*[-*]\s/.test(line)) line = line.replace(/^(\s*)([-*])\s/, (_, space, bullet) => `${space}${color.accent(bullet)} `);
+    else if (/^\s*\d+\.\s/.test(line)) line = line.replace(/^(\s*\d+\.)\s/, (_, num) => `${color.accent(num)} `);
+    out.push(line);
+  }
+  return out.join('\n');
+}
+
+function createSpinner(initial = 'Thinking…') {
+  if (!process.stdout.isTTY || !useColor) {
+    return { start() {}, update() {}, stop() {} };
+  }
+  let timer = null;
+  let frame = 0;
+  let label = initial;
+  const draw = () => {
+    process.stdout.write(`\r\x1b[2K${color.accent(SPINNER_FRAMES[frame++ % SPINNER_FRAMES.length])} ${color.muted(label)}`);
+  };
+  return {
+    start(next) {
+      if (next) label = next;
+      if (timer) return;
+      draw();
+      timer = setInterval(draw, 90);
+    },
+    update(next) {
+      if (next) label = next;
+    },
+    stop() {
+      if (!timer) return;
+      clearInterval(timer);
+      timer = null;
+      process.stdout.write('\r\x1b[2K');
+    }
+  };
+}
+
+function banner({ provider, model, mode, project }) {
+  if (!useColor) {
+    console.log(`Chat CLI · ${provider}/${model} · ${mode} mode`);
+    console.log('Type /help for commands. Conversations are saved locally.');
+    return;
+  }
+  const title = `${gradient('✻ AngChat', [217, 119, 87], [187, 154, 247])}  ${color.muted('local-first coding agent')}`;
+  const row = (label, value) => `${color.muted(label.padEnd(8))}${value}`;
+  const lines = [
+    title,
+    '',
+    row('provider', color.white(provider)),
+    row('model', color.accent2(clamp(String(model), 56))),
+    row('project', color.white(clamp(String(project), 56))),
+    row('mode', `${color.accent(mode)} ${color.muted('· type /help for commands')}`)
+  ];
+  const width = Math.max(...lines.map(line => stripAnsi(line).length + 4), 60);
+  const border = (left, right) => color.accent(`${left}${'─'.repeat(width - 2)}${right}`);
+  const body = lines.map(line => `${color.accent('│')} ${line}${' '.repeat(Math.max(0, width - 3 - stripAnsi(line).length))}${color.accent('│')}`);
+  console.log([border('╭', '╮'), ...body, border('╰', '╯')].join('\n'));
+  console.log(color.muted('  Conversations are saved locally. /exit to quit.'));
+}
+
 function usage() {
-  console.log(`AngChat
-
-Usage:
-  chat [run] [--mode app|code]     Start an interactive chat
-  chat verify [test|lint|typecheck|build ...]
-  chat brain search <query>
-  chat brain list
-  chat config
-
-Interactive commands:
-  /help                 Show commands
-  /new                  Start a new conversation
-  /sessions             List saved conversations
-  /resume <session-id>   Continue a saved conversation
-  /mode app|code        Switch between App and Code modes
-  /project [path]       Show or change the project directory
-  /tools on|off         Enable or disable tools for this run
-  /status               Show current configuration
-  /exit                 Quit
-`);
+  const heading = (text) => useColor ? color.accent(color.bold(text)) : text;
+  const cmd = (text) => useColor ? color.white(text) : text;
+  const desc = (text) => useColor ? color.muted(text) : text;
+  console.log(`\n${gradient('✻ AngChat', [217, 119, 87], [187, 154, 247])}${useColor ? color.muted('  command line') : ''}\n`);
+  console.log(heading('Usage'));
+  console.log(`  ${cmd('chat [run] [--mode app|code]')}   ${desc('Start an interactive chat')}`);
+  console.log(`  ${cmd('chat verify [test|lint|typecheck|build ...]')}`);
+  console.log(`  ${cmd('chat brain search <query>')}`);
+  console.log(`  ${cmd('chat brain list')}`);
+  console.log(`  ${cmd('chat config')}\n`);
+  console.log(heading('Interactive commands'));
+  const rows = [
+    ['/help', 'Show commands'],
+    ['/new', 'Start a new conversation'],
+    ['/sessions', 'List saved conversations'],
+    ['/resume <session-id>', 'Continue a saved conversation'],
+    ['/mode app|code', 'Switch between App and Code modes'],
+    ['/project [path]', 'Show or change the project directory'],
+    ['/tools on|off', 'Enable or disable tools for this run'],
+    ['/status', 'Show current configuration'],
+    ['/exit', 'Quit']
+  ];
+  for (const [command, text] of rows) {
+    console.log(`  ${cmd(command.padEnd(24))} ${desc(text)}`);
+  }
+  console.log('');
 }
 
 async function verify(args) {
@@ -38,11 +154,15 @@ async function verify(args) {
   }
   const report = await verifyProject({ root, scripts: requested, task: 'CLI verification run' });
   for (const result of report.results) {
-    console.log(`\n${result.status.toUpperCase()} ${result.name} (${result.durationMs} ms)`);
+    const ok = result.status === 'passed';
+    const badge = ok ? color.green('PASS') : color.red('FAIL');
+    console.log(`\n${badge} ${color.bold(result.name)} ${color.muted(`(${result.durationMs} ms)`)}`);
     if (result.output) console.log(result.output);
   }
-  console.log(`\nVerification ${report.status}: ${report.reward.passed}/${report.reward.total} checks (${report.reward.score.toFixed(2)})`);
-  console.log(`Receipt saved to: ${report.receiptPath}`);
+  const summary = `${report.reward.passed}/${report.reward.total} checks (${report.reward.score.toFixed(2)})`;
+  const footer = report.status === 'passed' ? color.green(`Verification ${report.status}`) : color.red(`Verification ${report.status}`);
+  console.log(`\n${footer} ${summary}`);
+  console.log(color.muted(`Receipt saved to: ${report.receiptPath}`));
   if (report.status !== 'passed') process.exitCode = 1;
 }
 
@@ -74,7 +194,7 @@ function showConfig() {
 }
 
 function initializeCli() {
-  require('dotenv').config({ path: path.join(root, 'backend', '.env') });
+  require('dotenv').config({ path: path.join(root, 'backend', '.env'), quiet: true });
   const { db } = require('../backend/db');
   const { initializeDatabase } = require('../backend/initialize-database');
   const { DEFAULTS, normalizeSettings } = require('../backend/providers');
@@ -93,24 +213,132 @@ function initializeCli() {
 
 function showStatus(settings, mode, sessionId) {
   const { getWorkspaceDir } = require('../backend/tools');
-  console.log(`Provider: ${settings.provider} · Model: ${settings.model}`);
-  console.log(`Mode: ${mode} · Tools: ${settings.toolsEnabled ? 'on' : 'off'}`);
-  console.log(`Project: ${getWorkspaceDir()}`);
-  console.log(`Session: ${sessionId || '(new)'}`);
+  if (!useColor) {
+    console.log(`Provider: ${settings.provider} · Model: ${settings.model}`);
+    console.log(`Mode: ${mode} · Tools: ${settings.toolsEnabled ? 'on' : 'off'}`);
+    console.log(`Project: ${getWorkspaceDir()}`);
+    console.log(`Session: ${sessionId || '(new)'}`);
+    return;
+  }
+  const row = (label, value) => `  ${color.muted(label.padEnd(9))}${value}`;
+  console.log(`\n  ${color.accent('✻')} ${color.bold('Status')}`);
+  console.log(row('provider', color.white(settings.provider)));
+  console.log(row('model', color.accent2(settings.model)));
+  console.log(row('mode', color.white(mode)));
+  console.log(row('tools', settings.toolsEnabled ? color.green('on') : color.yellow('off')));
+  console.log(row('project', color.white(getWorkspaceDir())));
+  console.log(row('session', sessionId ? color.cyan(sessionId) : color.muted('(new)')) + '\n');
 }
 
 function listSessions(db) {
   const sessions = db.prepare(`SELECT id,title,mode,updated_at AS updatedAt
     FROM sessions WHERE owner_id='local' ORDER BY updated_at DESC LIMIT 20`).all();
-  if (!sessions.length) return console.log('No saved conversations.');
-  for (const session of sessions) {
-    console.log(`${session.id}  [${session.mode}]  ${session.title}  (${session.updatedAt})`);
+  if (!sessions.length) {
+    console.log(color.muted('No saved conversations.'));
+    return;
   }
+  if (!useColor) {
+    for (const session of sessions) {
+      console.log(`${session.id}  [${session.mode}]  ${session.title}  (${session.updatedAt})`);
+    }
+    return;
+  }
+  console.log(`\n  ${color.accent('✻')} ${color.bold('Saved conversations')}\n`);
+  for (const session of sessions) {
+    const badge = session.mode === 'code' ? color.accent(session.mode) : color.blue(session.mode);
+    console.log(`  ${color.cyan(session.id)}  ${color.muted('[')}${badge}${color.muted(']')}  ${color.white(session.title)}  ${color.muted(`(${session.updatedAt})`)}`);
+  }
+  console.log('');
 }
 
-function createStreamResponse({ onSession, onToken }) {
+function createTurnUI() {
+  const spinner = createSpinner('Thinking…');
+  let streamed = '';
+  let streaming = false;
+  let headerPrinted = false;
+  return {
+    start() { spinner.start('Thinking…'); },
+    status(message) {
+      spinner.update(message);
+      if (!streaming) spinner.start();
+    },
+    token(text) {
+      if (!text) return;
+      spinner.stop();
+      if (!streaming) {
+        if (!headerPrinted) {
+          process.stdout.write(`\n${color.accent('●')} ${color.bold('AngChat')}\n  `);
+          headerPrinted = true;
+        } else {
+          process.stdout.write('\n  ');
+        }
+        streaming = true;
+      }
+      streamed += text;
+      process.stdout.write(text);
+    },
+    replace() {
+      if (streaming) {
+        process.stdout.write('\n');
+        streaming = false;
+      }
+    },
+    toolStart(name) {
+      spinner.stop();
+      if (streaming) {
+        process.stdout.write('\n');
+        streaming = false;
+      }
+      process.stdout.write(`  ${color.yellow('●')} ${color.bold(name)}\n`);
+    },
+    toolResult(ok, preview) {
+      const badge = ok ? color.green('done') : color.red('error');
+      const detail = preview ? color.muted(`  ${String(preview).replace(/\s+/g, ' ').slice(0, 140)}`) : '';
+      process.stdout.write(`  ${color.muted('⎿')}  ${badge}${detail}\n`);
+      spinner.start('Thinking…');
+    },
+    verification(report) {
+      const passed = report.status === 'passed';
+      const badge = passed ? color.green('passed') : color.red('failed');
+      process.stdout.write(`  ${color.muted('⎿')}  verification ${badge}\n`);
+    },
+    error(message) {
+      spinner.stop();
+      if (streaming) {
+        process.stdout.write('\n');
+        streaming = false;
+      }
+      process.stdout.write(`\n${color.red('●')} ${color.red('Error: ')}${color.white(message)}\n`);
+    },
+    done(payload) {
+      spinner.stop();
+      if (!streamed && payload?.text) {
+        process.stdout.write(`\n${color.accent('●')} ${color.bold('AngChat')}\n`);
+        const rendered = renderMarkdown(payload.text);
+        process.stdout.write(rendered.split('\n').map(line => `  ${line}`).join('\n') + '\n');
+      } else if (streamed && !streamed.endsWith('\n')) {
+        process.stdout.write('\n');
+      }
+      const meta = [];
+      if (payload?.provider || payload?.model) meta.push(`${payload.provider || ''}/${payload.model || ''}`);
+      const tools = payload?.tools || [];
+      if (tools.length) meta.push(`${tools.length} tool${tools.length === 1 ? '' : 's'}`);
+      if (payload?.usage?.total_tokens) meta.push(`${payload.usage.total_tokens} tokens`);
+      if (payload?.mock) meta.push('mock');
+      if (meta.length) process.stdout.write(color.muted(`  ${meta.join(' · ')}\n`));
+    },
+    cancel() {
+      spinner.stop();
+      if (streaming) {
+        process.stdout.write('\n');
+        streaming = false;
+      }
+    }
+  };
+}
+
+function createStreamResponse({ onSession, ui }) {
   let buffer = '';
-  let wroteToken = false;
   const response = {
     writableEnded: false,
     status() { return this; },
@@ -128,38 +356,20 @@ function createStreamResponse({ onSession, onToken }) {
         let payload;
         try { payload = JSON.parse(data); } catch { continue; }
         if (event === 'session') onSession(payload);
-        if (event === 'token') {
-          if (!wroteToken) process.stdout.write('\nassistant> ');
-          wroteToken = true;
-          process.stdout.write(payload.text || '');
-          onToken();
-        }
-        if (event === 'tool_start') {
-          if (wroteToken) process.stdout.write('\n');
-          console.log(`[tool] ${payload.name}`);
-          wroteToken = false;
-        }
-        if (event === 'tool_result') {
-          console.log(`[${payload.ok ? 'done' : 'error'}] ${payload.preview || payload.name}`);
-        }
-        if (event === 'error') {
-          if (wroteToken) process.stdout.write('\n');
-          console.error(`\nChat error: ${payload.error}`);
-          wroteToken = false;
-        }
-        if (event === 'done') {
-          if (!wroteToken && payload.text) {
-            process.stdout.write(`\nassistant> ${payload.text}`);
-          }
-          if (wroteToken || payload.text) process.stdout.write('\n');
-          wroteToken = false;
-        }
+        else if (event === 'status') ui.status(payload.message);
+        else if (event === 'token') ui.token(payload.text || '');
+        else if (event === 'replace') ui.replace(payload.text || '');
+        else if (event === 'tool_start') ui.toolStart(payload.name);
+        else if (event === 'tool_result') ui.toolResult(payload.ok, payload.preview || payload.status);
+        else if (event === 'verification') ui.verification(payload);
+        else if (event === 'error') ui.error(payload.error);
+        else if (event === 'done') ui.done(payload);
       }
       return true;
     },
     end() { this.writableEnded = true; },
     json(payload) {
-      if (payload?.error) console.error(`Chat error: ${payload.error}`);
+      if (payload?.error) ui.error(payload.error);
       this.writableEnded = true;
     }
   };
@@ -171,7 +381,7 @@ async function interactive(args) {
   const { runHarness } = require('../backend/harness');
   const { getWorkspaceDir, setWorkspaceDir, persistWorkspaceDir } = require('../backend/tools');
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: process.stdin.isTTY });
-  rl.setPrompt('you> ');
+  rl.setPrompt(useColor ? `${color.accent('❯')} ` : '❯ ');
   let mode = args.includes('--mode') ? args[args.indexOf('--mode') + 1] : args.includes('--code') ? 'code' : 'app';
   if (!['app', 'code'].includes(mode)) {
     rl.close();
@@ -181,24 +391,31 @@ async function interactive(args) {
   let sessionId = null;
   let toolsEnabled = settings.toolsEnabled !== false;
   let activeRequest = null;
+  let activeUI = null;
   const interrupt = () => {
     if (activeRequest) {
+      activeUI?.cancel();
       activeRequest.emit('close');
       activeRequest = null;
-      console.log('\nGeneration stopped.');
+      activeUI = null;
+      console.log(`\n${color.yellow('●')} ${color.muted('Generation stopped.')}`);
+      if (process.stdin.isTTY) rl.prompt();
     } else {
-      console.log('\nUse /exit to quit.');
+      console.log(`\n${color.muted('Use /exit to quit.')}`);
+      rl.prompt();
     }
   };
   rl.on('SIGINT', interrupt);
-  console.log(`Chat CLI · ${settings.provider}/${settings.model} · ${mode} mode`);
-  console.log('Type /help for commands. Conversations are saved locally.');
-  rl.prompt();
+  banner({ provider: settings.provider, model: settings.model, mode, project: getWorkspaceDir() });
+  if (process.stdin.isTTY) rl.prompt();
 
   try {
     for await (const rawLine of rl) {
       const line = rawLine.trim();
-      if (!line) continue;
+      if (!line) {
+        rl.prompt();
+        continue;
+      }
       if (line.startsWith('/')) {
         const [command, ...parts] = line.slice(1).split(/\s+/);
         const argument = parts.join(' ');
@@ -206,21 +423,21 @@ async function interactive(args) {
         else if (command === 'exit' || command === 'quit') break;
         else if (command === 'new') {
           sessionId = null;
-          console.log('Started a new conversation.');
+          console.log(color.green('●') + ' Started a new conversation.');
         } else if (command === 'sessions') listSessions(db);
         else if (command === 'resume') {
           const found = db.prepare("SELECT id,mode FROM sessions WHERE id=? AND owner_id='local'").get(argument);
-          if (!found) console.error('Session not found.');
+          if (!found) console.error(color.red('Session not found.'));
           else {
             sessionId = found.id;
             mode = found.mode;
-            console.log(`Resumed ${sessionId} in ${mode} mode.`);
+            console.log(`${color.green('●')} Resumed ${color.cyan(sessionId)} in ${color.accent(mode)} mode.`);
           }
         } else if (command === 'mode') {
-          if (!['app', 'code'].includes(argument)) console.error('Use /mode app or /mode code.');
+          if (!['app', 'code'].includes(argument)) console.error(color.red('Use /mode app or /mode code.'));
           else {
             mode = argument;
-            console.log(`Switched to ${mode} mode.`);
+            console.log(`${color.green('●')} Switched to ${color.accent(mode)} mode.`);
           }
         } else if (command === 'project') {
           if (!argument) console.log(getWorkspaceDir());
@@ -228,29 +445,43 @@ async function interactive(args) {
             try {
               const projectPath = setWorkspaceDir(argument);
               persistWorkspaceDir();
-              console.log(`Project directory: ${projectPath}`);
-            } catch (error) { console.error(`Could not change project: ${error.message}`); }
+              console.log(`${color.green('●')} Project directory: ${color.white(projectPath)}`);
+            } catch (error) { console.error(color.red(`Could not change project: ${error.message}`)); }
           }
         } else if (command === 'tools') {
-          if (!['on', 'off'].includes(argument)) console.error('Use /tools on or /tools off.');
-          else if (argument === 'on' && settings.toolsEnabled === false) console.error('Tools are disabled in the saved app settings.');
+          if (!['on', 'off'].includes(argument)) console.error(color.red('Use /tools on or /tools off.'));
+          else if (argument === 'on' && settings.toolsEnabled === false) console.error(color.red('Tools are disabled in the saved app settings.'));
           else {
             toolsEnabled = argument === 'on';
-            console.log(`Tools ${toolsEnabled ? 'enabled' : 'disabled'} for this run.`);
+            console.log(`${color.green('●')} Tools ${toolsEnabled ? color.green('enabled') : color.yellow('disabled')} for this run.`);
           }
         } else if (command === 'status') showStatus({ ...settings, toolsEnabled: settings.toolsEnabled && toolsEnabled }, mode, sessionId);
-        else console.error(`Unknown command: /${command}. Type /help for help.`);
-        rl.prompt();
+        else console.error(color.red(`Unknown command: /${command}.`) + color.muted(' Type /help for help.'));
+        if (process.stdin.isTTY) rl.prompt();
         continue;
       }
 
       const req = new EventEmitter();
       req.headers = { accept: 'text/event-stream' };
       activeRequest = req;
+      const ui = createTurnUI();
+      activeUI = ui;
+      ui.start();
       let outputReceived = false;
       const res = createStreamResponse({
         onSession: payload => { sessionId = payload.sessionId; },
-        onToken: () => { outputReceived = true; }
+        ui: {
+          start: () => ui.start(),
+          status: message => ui.status(message),
+          token: text => { if (text) outputReceived = true; ui.token(text); },
+          replace: text => ui.replace(text),
+          toolStart: name => { outputReceived = true; ui.toolStart(name); },
+          toolResult: (ok, preview) => ui.toolResult(ok, preview),
+          verification: report => ui.verification(report),
+          error: message => ui.error(message),
+          done: payload => ui.done(payload),
+          cancel: () => ui.cancel()
+        }
       });
       await runHarness({
         req,
@@ -260,11 +491,14 @@ async function interactive(args) {
         settings,
         body: { prompt: line, mode, sessionId, stream: true, toolsEnabled }
       });
+      ui.cancel();
       activeRequest = null;
+      activeUI = null;
       if (!outputReceived && !res.writableEnded) process.stdout.write('\n');
-      rl.prompt();
+      if (process.stdin.isTTY) rl.prompt();
     }
   } finally {
+    activeUI?.cancel();
     activeRequest?.emit('close');
     rl.close();
     db.close();
@@ -285,6 +519,6 @@ async function main() {
 }
 
 main().catch(error => {
-  console.error(`chat: ${error.message}`);
+  console.error(`${color.red('chat:')} ${error.message}`);
   process.exitCode = 1;
 });

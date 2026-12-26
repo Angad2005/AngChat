@@ -4,7 +4,7 @@ const fs = require('fs');
 const session = require('express-session');
 const { promisify } = require('util');
 const { randomUUID, randomBytes, scrypt: scryptCallback, timingSafeEqual } = require('crypto');
-require('dotenv').config({ path: path.join(__dirname, '.env') });
+require('dotenv').config({ path: path.join(__dirname, '.env'), quiet: true });
 const { db } = require('./db');
 const { DEFAULTS, normalizeSettings, publicSettings, restoreSettings, callProvider } = require('./providers');
 const models = require('./models');
@@ -17,6 +17,10 @@ const { initializeDatabase } = require('./initialize-database');
 const { listReceipts, verifyProject } = require('./verification');
 const { createBasicAuthMiddleware } = require('./deployment-auth');
 const { browseDirectories } = require('./workspace-browser');
+const Database = require('better-sqlite3');
+const agenticConfig = require('./agentic/config.cjs');
+const { createAgenticRouter } = require('./agentic/index.cjs');
+const { fromSyncDb } = require('./agentic/store.cjs');
 
 const scrypt = promisify(scryptCallback);
 const app = express();
@@ -96,6 +100,34 @@ function requireLocalModelManagement(_req, res, next) {
   }
   return next();
 }
+function requireAgenticAccess(req, res, next) {
+  const address = req.socket?.remoteAddress || '';
+  const local = address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1' || address.startsWith('::ffff:127.');
+  const host = ['localhost', '127.0.0.1'].includes(String(req.hostname || '').toLowerCase());
+  if (local && host) return next();
+  if (req.session?.userId) {
+    const user = db.prepare('SELECT role FROM users WHERE id = ?').get(req.session.userId);
+    if (user?.role === 'admin') return next();
+  }
+  return res.status(403).json({ error: 'Agent mode requires local access or an administrator session.' });
+}
+if (!process.env.AGENTIC_WORKSPACE) agenticConfig.workspace = getWorkspaceDir();
+let agenticReady = null;
+try {
+  fs.mkdirSync(path.dirname(agenticConfig.dbPath), { recursive: true });
+  const agenticDb = new Database(agenticConfig.dbPath);
+  agenticDb.pragma('journal_mode = WAL');
+  agenticReady = createAgenticRouter({ db: fromSyncDb(agenticDb), requireAdmin: requireAgenticAccess, cfg: agenticConfig });
+  agenticReady.catch((error) => console.error(`Agent mode could not start: ${error.message}`));
+} catch (error) {
+  console.error(`Agent mode database could not open: ${error.message}`);
+}
+app.use('/api/agentic', (req, res, next) => {
+  if (!agenticReady) return res.status(503).json({ error: 'Agent mode is not available.' });
+  agenticReady
+    .then((router) => router(req, res, next))
+    .catch((error) => res.status(503).json({ error: `Agent mode is not available: ${error.message}` }));
+});
 function validAccount({ username, email, password }, passwordRequired = true) {
   if (typeof username !== 'string' || !/^[A-Za-z0-9_.-]{2,32}$/.test(username.trim())) throw new Error('Username must be 2–32 letters, numbers, dots, dashes, or underscores.');
   if (typeof email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) throw new Error('Enter a valid email address.');
@@ -138,6 +170,7 @@ function persistRuntimeSettings() {
 app.get('/', (_req, res) => res.sendFile(path.join(publicDir, 'First.html')));
 app.get(['/harness', '/models', '/settings'], (_req, res) => res.sendFile(path.join(publicDir, 'First.html')));
 app.get('/auth', (_req, res) => res.sendFile(path.join(publicDir, 'Login.html')));
+app.get('/agentic.js', (_req, res) => res.sendFile(path.join(publicDir, 'agentic.js')));
 app.get('/admin', isAuthenticated, isAdmin, (_req, res) => res.sendFile(path.join(publicDir, 'Admin.html')));
 
 app.get('/api/health', (_req, res) => {
@@ -193,6 +226,7 @@ app.put('/api/workspace', requireLoopback, (req, res) => {
       }
     }
     persistWorkspaceDir();
+    if (!process.env.AGENTIC_WORKSPACE) agenticConfig.workspace = workspacePath;
     res.json({ path: workspacePath });
   } catch (error) {
     setWorkspaceDir(previous);
